@@ -3918,6 +3918,21 @@
 
         rows.push(['2. LATTE FACTOR (PENGELUARAN <= Rp 75.000)', 'Jumlah Transaksi', 'Total Nominal']);
         rows.push(['Total Pengeluaran Kecil Berulang', data.latteItems.length, data.latteSum]);
+        if (data.latteItems.length > 0) {
+          rows.push(['Tanggal', 'Judul Transaksi', 'Kategori', 'Kepada', 'Nominal']);
+          data.latteItems
+            .slice()
+            .sort((a, b) => new Date(b.date) - new Date(a.date))
+            .forEach((tx) => {
+              rows.push([
+                toLocalDateString(new Date(tx.date)),
+                tx.title || getCategoryMeta(tx.category).name,
+                getCategoryMeta(tx.category).fullName,
+                tx.party || '-',
+                Number(tx.amount) || 0
+              ]);
+            });
+        }
         rows.push([]);
 
         rows.push(['2B. PENGELUARAN BERULANG (JUDUL SAMA)', 'Frekuensi', 'Rata-Rata', 'Total Akumulasi']);
@@ -4001,6 +4016,38 @@
                 .join('')
             : '<tr><td colspan="4" style="text-align:center;color:#94a3b8;">Belum ada transaksi</td></tr>';
 
+        const recurringRows =
+          data.recurringGroups.length > 0
+            ? data.recurringGroups
+                .map(
+                  (g) => `
+                <tr>
+                  <td><strong>${escapeHtml(g.displayTitle)}</strong></td>
+                  <td style="text-align:center;">${g.count}x</td>
+                  <td style="text-align:right;color:#64748b;">${formatRupiah(Math.round(g.total / g.count))}</td>
+                  <td style="text-align:right;font-weight:700;color:#e11d48;">${formatRupiah(g.total)}</td>
+                </tr>`
+                )
+                .join('')
+            : '<tr><td colspan="4" style="text-align:center;color:#94a3b8;">Tidak ada pengeluaran berulang dengan judul sama</td></tr>';
+
+        const latteDetailRows =
+          data.latteItems.length > 0
+            ? data.latteItems
+                .slice()
+                .sort((a, b) => new Date(b.date) - new Date(a.date))
+                .map(
+                  (tx) => `
+                <tr>
+                  <td>${toLocalDateString(new Date(tx.date))}</td>
+                  <td>${escapeHtml(tx.title || getCategoryMeta(tx.category).name)}</td>
+                  <td>${escapeHtml(getCategoryMeta(tx.category).name)}</td>
+                  <td style="text-align:right;font-weight:700;color:#d97706;">${formatRupiah(tx.amount)}</td>
+                </tr>`
+                )
+                .join('')
+            : '<tr><td colspan="4" style="text-align:center;color:#94a3b8;">Tidak ada pengeluaran kecil ≤ Rp 75.000</td></tr>';
+
         const htmlDoc = `<!DOCTYPE html>
 <html lang="id">
 <head>
@@ -4065,6 +4112,32 @@
       </tr>
     </thead>
     <tbody>${catTableRows}</tbody>
+  </table>
+
+  <h3>Pengeluaran Berulang (Judul Transaksi Sama)</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>Judul Transaksi</th>
+        <th style="text-align:center;">Frekuensi</th>
+        <th style="text-align:right;">Rata-Rata</th>
+        <th style="text-align:right;">Total Akumulasi</th>
+      </tr>
+    </thead>
+    <tbody>${recurringRows}</tbody>
+  </table>
+
+  <h3>Rincian Pengeluaran Kecil Tapi Sering (≤ Rp 75.000)</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>Tanggal</th>
+        <th>Judul Transaksi</th>
+        <th>Kategori</th>
+        <th style="text-align:right;">Nominal</th>
+      </tr>
+    </thead>
+    <tbody>${latteDetailRows}</tbody>
   </table>
 
   <h3>Top 5 Pengeluaran Terbesar</h3>
