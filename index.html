@@ -2359,6 +2359,7 @@
         catFormType: 'expense',
         catFormIcon: 'tag',
         catFormColor: 'indigo',
+        budgetFormCategories: [],
         importMode: 'merge',
         debtFilterType: 'all',
         debtShowSettled: true,
@@ -3309,7 +3310,15 @@
 
       function computeBudgetMetrics(budget, monthKey = getCurrentMonthKey()) {
         const baseLimit = Number(budget.amount) || 0;
-        const catSet = Array.isArray(budget.categories) && budget.categories.length > 0 ? new Set(budget.categories) : null;
+        const expandedIds = [];
+        if (Array.isArray(budget.categories) && budget.categories.length > 0) {
+          budget.categories.forEach((cid) => {
+            getCategoryWithDescendants(cid).forEach((id) => {
+              if (!expandedIds.includes(id)) expandedIds.push(id);
+            });
+          });
+        }
+        const catSet = expandedIds.length > 0 ? new Set(expandedIds) : null;
 
         let spent = 0;
         state.transactions.forEach((tx) => {
@@ -3335,12 +3344,19 @@
           const m = computeBudgetMetrics(b, currentMonth);
           const over = m.spent > m.effectiveLimit;
           const barColor = over ? 'bg-rose-500' : m.pct >= 80 ? 'bg-amber-500' : 'bg-indigo-600';
+          const catNames =
+            Array.isArray(b.categories) && b.categories.length > 0
+              ? b.categories.map((cid) => getCategoryMeta(cid).name).join(', ')
+              : 'Semua Pengeluaran';
           return `
             <div class="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 space-y-2">
               <div class="flex items-center justify-between gap-2">
                 <div class="min-w-0">
-                  <p class="text-xs font-extrabold text-slate-900 dark:text-white truncate">${escapeHtml(b.name)}</p>
-                  <p class="text-[11px] text-slate-400">Terpakai ${formatRupiah(m.spent)} dari ${formatRupiah(m.effectiveLimit)}</p>
+                  <div class="flex items-center gap-1.5">
+                    <p class="text-xs font-extrabold text-slate-900 dark:text-white truncate">${escapeHtml(b.name)}</p>
+                    <span class="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-50 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300 truncate max-w-[140px]">${escapeHtml(catNames)}</span>
+                  </div>
+                  <p class="text-[11px] text-slate-400 mt-0.5">Terpakai ${formatRupiah(m.spent)} dari ${formatRupiah(m.effectiveLimit)}</p>
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
                   <span class="text-xs font-extrabold ${over ? 'text-rose-600' : 'text-indigo-600 dark:text-indigo-400'}">${m.pct}%</span>
@@ -5291,13 +5307,84 @@
       }
 
       // Modal Anggaran
+      function renderBudgetCategoryChips() {
+        const container = document.getElementById('budget-category-chips');
+        const label = document.getElementById('budget-cat-count-label');
+        if (!container) return;
+
+        const expCats = state.categories.filter((c) => c.type === 'expense');
+        const selectedSet = new Set(state.budgetFormCategories);
+        const isAll = selectedSet.size === 0;
+
+        if (label) {
+          label.textContent = isAll ? 'Semua Pengeluaran' : `${selectedSet.size} Kategori Dipilih`;
+        }
+
+        const allChip = `
+          <button type="button" data-budget-pick-cat="__ALL__" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition active:scale-95 ${
+            isAll
+              ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-indigo-400'
+          }">
+            <span>Semua Pengeluaran</span>
+          </button>
+        `;
+
+        const catChips = expCats
+          .map((cat) => {
+            const meta = getCategoryMeta(cat.id);
+            const active = selectedSet.has(cat.id);
+            return `
+              <button type="button" data-budget-pick-cat="${cat.id}" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition active:scale-95 ${
+                active
+                  ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:border-indigo-400'
+              }">
+                <span class="w-3.5 h-3.5 flex items-center justify-center">${renderCategoryIconInner(meta, 'w-3.5 h-3.5')}</span>
+                <span>${escapeHtml(meta.fullName)}</span>
+              </button>
+            `;
+          })
+          .join('');
+
+        container.innerHTML = allChip + catChips;
+      }
+
+      function populateBudgetSelectOptions() {
+        const periodSel = document.getElementById('input-budget-period');
+        if (periodSel && periodSel.options.length === 0) {
+          periodSel.innerHTML = '<option value="monthly">Bulanan (Reset Tiap Bulan)</option>';
+        }
+        const startMonthSel = document.getElementById('input-budget-start-month');
+        if (startMonthSel && startMonthSel.options.length === 0) {
+          const now = new Date();
+          let opts = '';
+          for (let i = -6; i <= 1; i++) {
+            const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
+            const mk = getCurrentMonthKey(d);
+            opts += `<option value="${mk}">${formatMonthKeyLabel(mk)}</option>`;
+          }
+          startMonthSel.innerHTML = opts;
+        }
+      }
+
       function openBudgetModal(budgetToEdit = null) {
+        populateBudgetSelectOptions();
         const isEdit = Boolean(budgetToEdit);
         document.getElementById('budget-modal-title').textContent = isEdit ? 'Ubah Anggaran' : 'Tambah Anggaran Baru';
         document.getElementById('budget-id').value = isEdit ? budgetToEdit.id : '';
         document.getElementById('input-budget-name').value = isEdit ? budgetToEdit.name : '';
         document.getElementById('input-budget-amount').value = isEdit ? formatDigitsWithDots(budgetToEdit.amount) : '';
         document.getElementById('budget-delete-wrapper').classList.toggle('hidden', !isEdit);
+
+        state.budgetFormCategories =
+          isEdit && Array.isArray(budgetToEdit.categories) ? [...budgetToEdit.categories] : [];
+        renderBudgetCategoryChips();
+
+        const rolloverChk = document.getElementById('input-budget-rollover');
+        if (rolloverChk) rolloverChk.checked = isEdit ? Boolean(budgetToEdit.rollover) : false;
+        const startSel = document.getElementById('input-budget-start-month');
+        if (startSel) startSel.value = (isEdit && budgetToEdit.startMonth) || getInitialMonthKey();
 
         const m = document.getElementById('modal-budget');
         m.classList.remove('hidden');
@@ -5314,16 +5401,30 @@
         const id = document.getElementById('budget-id').value;
         const name = document.getElementById('input-budget-name').value.trim();
         const amount = parseDigits(document.getElementById('input-budget-amount').value);
+        const rollover = Boolean(document.getElementById('input-budget-rollover')?.checked);
+        const startMonth = document.getElementById('input-budget-start-month')?.value || getInitialMonthKey();
+        const categories = [...state.budgetFormCategories];
+
         if (!name || amount <= 0) {
           showToast('Isi nama anggaran dan batas nominal > 0');
           return;
         }
         if (id) {
           const idx = state.budgets.findIndex((b) => b.id === id);
-          if (idx !== -1) state.budgets[idx] = { ...state.budgets[idx], name, amount };
+          if (idx !== -1) {
+            state.budgets[idx] = { ...state.budgets[idx], name, amount, categories, rollover, startMonth };
+          }
           showToast('Anggaran diperbarui');
         } else {
-          state.budgets.push({ id: generateId('bdg'), name, amount, categories: [], period: 'monthly', rollover: false, startMonth: getInitialMonthKey() });
+          state.budgets.push({
+            id: generateId('bdg'),
+            name,
+            amount,
+            categories,
+            period: 'monthly',
+            rollover,
+            startMonth
+          });
           showToast('Anggaran ditambahkan');
         }
         saveAllState();
@@ -5341,6 +5442,58 @@
           closeBudgetModal();
           showToast('Anggaran dihapus');
         });
+      }
+
+      // Modal Tutup Buku Bulanan
+      function openMonthClosingModal() {
+        const monthKey = state.summaryFilterMonth || getCurrentMonthKey();
+        document.getElementById('closing-period-label').textContent = `Periode: ${formatMonthKeyLabel(monthKey)}`;
+
+        let inc = 0;
+        let exp = 0;
+        state.transactions.forEach((tx) => {
+          if (getCurrentMonthKey(new Date(tx.date)) !== monthKey) return;
+          const amt = Number(tx.amount) || 0;
+          if (tx.type === 'income') inc += amt;
+          else if (tx.type === 'expense') exp += amt;
+        });
+
+        document.getElementById('closing-income-display').textContent = formatRupiah(inc);
+        document.getElementById('closing-expense-display').textContent = formatRupiah(exp);
+        document.getElementById('closing-surplus-display').textContent = formatRupiah(inc - exp);
+
+        const balances = getAccountBalances(monthKey);
+        let totalAllAcc = 0;
+        const listEl = document.getElementById('closing-accounts-snapshot-list');
+        if (listEl) {
+          listEl.innerHTML = state.accounts
+            .map((acc) => {
+              const bal = Number(balances[acc.id]) || 0;
+              totalAllAcc += bal;
+              const meta = getAccountMeta(acc.id);
+              return `
+                <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 flex items-center justify-between text-xs">
+                  <span class="font-bold text-slate-700 dark:text-slate-200">${escapeHtml(meta.name)}</span>
+                  <span class="font-extrabold text-slate-900 dark:text-white">${formatRupiah(bal)}</span>
+                </div>
+              `;
+            })
+            .join('');
+        }
+        document.getElementById('closing-total-accounts-display').textContent = formatRupiah(totalAllAcc);
+
+        const existingClosing = state.closedMonths[monthKey];
+        document.getElementById('closing-note').value = existingClosing?.note || '';
+
+        const m = document.getElementById('modal-month-closing');
+        m.classList.remove('hidden');
+        m.classList.add('flex');
+      }
+
+      function closeMonthClosingModal() {
+        const m = document.getElementById('modal-month-closing');
+        m.classList.add('hidden');
+        m.classList.remove('flex');
       }
 
       // Modal Scan Struk Ajaib AI
@@ -5402,38 +5555,119 @@
         document.getElementById('magic-result-section').classList.add('hidden');
 
         try {
-          const base64Data = dataUrl.split(',')[1];
-          const catNames = state.categories.map((c) => `${c.id}:${c.name}`).join(', ');
-          const prompt = `Ekstrak struk belanja ini menjadi JSON murni tanpa markdown: {"merchant":"nama toko","items":[{"title":"nama item","amount":15000,"category":"id_kategori"}]}. Pilih id_kategori terdekat dari daftar berikut: ${catNames}.`;
+          const mimeMatch = String(dataUrl || '').match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
+          const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+          const base64Data = String(dataUrl || '').split(',')[1];
+          if (!base64Data) throw new Error('Data gambar struk tidak valid.');
 
-          const res = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(state.geminiApiKey)}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                contents: [
-                  {
-                    parts: [{ text: prompt }, { inline_data: { mime_type: 'image/jpeg', data: base64Data } }]
-                  }
-                ]
-              })
+          const catListText = state.categories
+            .map((c) => `${c.id} (${c.type === 'income' ? 'Pemasukan' : 'Pengeluaran'}: ${getCategoryMeta(c.id).fullName})`)
+            .join(', ');
+
+          const prompt = `Analisis gambar struk/nota/bukti transfer ini secara teliti.
+Kembalikan HANYA objek JSON murni (tanpa blok markdown \`\`\`) dengan format persis berikut:
+{
+  "merchant": "Nama toko atau pengirim",
+  "type": "expense",
+  "date": "YYYY-MM-DDTHH:mm",
+  "items": [
+    { "title": "Nama barang atau item", "amount": 15000, "category": "id_kategori" }
+  ]
+}
+Aturan penting:
+1. Pisahkan setiap item belanja ke dalam array "items" dengan nominal "amount" berupa angka integer bulat (tanpa titik/koma/Rp). Jika ada pajak/biaya layanan/ongkir/diskon, masukkan sebagai item tersendiri atau sesuaikan agar total sesuai nota.
+2. Pilih "id_kategori" yang paling sesuai dari daftar berikut: ${catListText}.
+3. Jika tanggal terlihat di struk, format ke "YYYY-MM-DDTHH:mm", jika tidak terlihat kosongkan "".`;
+
+          const candidateModels = ['gemini-3.8-flash', 'gemini-3-flash-preview', 'gemini-2.5-flash'];
+          let parsed = null;
+          let lastErrorMsg = 'Gagal menghubungi Gemini AI';
+
+          for (const modelName of candidateModels) {
+            try {
+              const res = await fetch(
+                `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(state.geminiApiKey)}`,
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    contents: [
+                      {
+                        role: 'user',
+                        parts: [
+                          { text: prompt },
+                          { inline_data: { mime_type: mimeType, data: base64Data } }
+                        ]
+                      }
+                    ],
+                    generationConfig: {
+                      responseMimeType: 'application/json',
+                      temperature: 0.1
+                    }
+                  })
+                }
+              );
+
+              const json = await res.json();
+              if (!res.ok) {
+                lastErrorMsg = json.error?.message || `HTTP ${res.status} (${modelName})`;
+                if (res.status === 400 && /API key not valid/i.test(lastErrorMsg)) {
+                  throw new Error('Gemini API Key tidak valid. Silakan periksa kembali kunci Anda.');
+                }
+                continue;
+              }
+
+              const rawText = json.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+              if (!rawText.trim()) {
+                lastErrorMsg = `Respons kosong dari model ${modelName}`;
+                continue;
+              }
+
+              const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+              const cleaned = (jsonMatch ? jsonMatch[0] : rawText).replace(/```json|```/gi, '').trim();
+              parsed = JSON.parse(cleaned);
+              break;
+            } catch (innerErr) {
+              if (/API Key tidak valid/i.test(innerErr.message)) throw innerErr;
+              lastErrorMsg = innerErr.message || lastErrorMsg;
             }
-          );
+          }
 
-          const json = await res.json();
-          if (!res.ok) throw new Error(json.error?.message || 'Gagal menghubungi Gemini AI');
-          const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-          const cleaned = rawText.replace(/```json|```/g, '').trim();
-          const parsed = JSON.parse(cleaned);
+          if (!parsed || typeof parsed !== 'object') {
+            throw new Error(lastErrorMsg);
+          }
+
+          if (parsed.type === 'income' || parsed.type === 'expense') {
+            state.magicScanType = parsed.type;
+            document.querySelectorAll('.magic-tx-type-btn').forEach((btn) => {
+              const active = btn.dataset.magicType === state.magicScanType;
+              btn.className = active
+                ? `magic-tx-type-btn px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                    state.magicScanType === 'expense' ? 'bg-rose-500 text-white' : 'bg-emerald-500 text-white'
+                  }`
+                : 'magic-tx-type-btn px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-600 dark:text-slate-300';
+            });
+          }
 
           document.getElementById('magic-merchant').value = parsed.merchant || '';
-          state.magicScanItems = (Array.isArray(parsed.items) ? parsed.items : []).map((it) => ({
-            title: it.title || 'Item Struk',
-            amount: Number(it.amount) || 0,
-            category: state.categories.some((c) => c.id === it.category) ? it.category : 'shopping-daily',
-            selected: true
-          }));
+          if (parsed.date && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(parsed.date)) {
+            document.getElementById('magic-date').value = parsed.date.slice(0, 16);
+          }
+
+          const fallbackCat =
+            state.categories.find((c) => c.type === state.magicScanType)?.id || 'shopping-daily';
+
+          state.magicScanItems = (Array.isArray(parsed.items) ? parsed.items : []).map((it) => {
+            const matchedCat = state.categories.find(
+              (c) => c.id === it.category && c.type === state.magicScanType
+            );
+            return {
+              title: String(it.title || 'Item Struk').trim(),
+              amount: Math.max(0, Math.round(Number(it.amount) || 0)),
+              category: matchedCat ? matchedCat.id : fallbackCat,
+              selected: true
+            };
+          });
 
           if (state.magicScanItems.length === 0) {
             state.magicScanItems.push({ title: 'Belanja Struk', amount: 0, category: 'shopping-daily', selected: true });
@@ -5503,6 +5737,20 @@
         // Tombol Banner & Pintasan Beranda
         document.getElementById('btn-banner-debts')?.addEventListener('click', () => switchTab('debts'));
         document.getElementById('btn-hub-debts')?.addEventListener('click', () => switchTab('debts'));
+        document.getElementById('btn-hub-month-closing')?.addEventListener('click', openMonthClosingModal);
+        document.getElementById('btn-open-month-closing')?.addEventListener('click', openMonthClosingModal);
+        document.getElementById('btn-close-month-closing')?.addEventListener('click', closeMonthClosingModal);
+        document.getElementById('btn-save-month-closing')?.addEventListener('click', () => {
+          const monthKey = state.summaryFilterMonth || getCurrentMonthKey();
+          const note = document.getElementById('closing-note')?.value.trim() || '';
+          state.closedMonths[monthKey] = {
+            closedAt: new Date().toISOString(),
+            note
+          };
+          saveAllState();
+          closeMonthClosingModal();
+          showToast(`Tutup buku ${formatMonthKeyLabel(monthKey)} berhasil disimpan`);
+        });
         document.getElementById('btn-banner-magic-scan')?.addEventListener('click', openMagicScanModal);
         document.getElementById('btn-open-magic-scan')?.addEventListener('click', openMagicScanModal);
         document.getElementById('btn-open-add')?.addEventListener('click', () => openTransactionModal(null, 'expense'));
@@ -5654,6 +5902,20 @@
           if (accColorBtn) {
             state.accFormColor = accColorBtn.dataset.accPickColor;
             renderAccountFormSelectors();
+            return;
+          }
+
+          const bdgCatChip = e.target.closest('[data-budget-pick-cat]');
+          if (bdgCatChip) {
+            const cid = bdgCatChip.dataset.budgetPickCat;
+            if (cid === '__ALL__') {
+              state.budgetFormCategories = [];
+            } else {
+              const idx = state.budgetFormCategories.indexOf(cid);
+              if (idx === -1) state.budgetFormCategories.push(cid);
+              else state.budgetFormCategories.splice(idx, 1);
+            }
+            renderBudgetCategoryChips();
             return;
           }
 
@@ -5970,6 +6232,35 @@
         document.getElementById('btn-close-magic-scan')?.addEventListener('click', closeMagicScanModal);
         document.getElementById('btn-magic-toggle-key')?.addEventListener('click', () => {
           document.getElementById('magic-api-key-box')?.classList.toggle('hidden');
+        });
+        document.getElementById('btn-magic-change-key')?.addEventListener('click', () => {
+          document.getElementById('magic-api-key-box')?.classList.remove('hidden');
+        });
+        document.getElementById('btn-magic-rescan')?.addEventListener('click', async () => {
+          if (state.magicScanImage) {
+            await runMagicReceiptScan(state.magicScanImage);
+          }
+        });
+        document.querySelectorAll('.magic-tx-type-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            state.magicScanType = btn.dataset.magicType === 'income' ? 'income' : 'expense';
+            document.querySelectorAll('.magic-tx-type-btn').forEach((b) => {
+              const active = b.dataset.magicType === state.magicScanType;
+              b.className = active
+                ? `magic-tx-type-btn px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                    state.magicScanType === 'expense' ? 'bg-rose-500 text-white' : 'bg-emerald-500 text-white'
+                  }`
+                : 'magic-tx-type-btn px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-600 dark:text-slate-300';
+            });
+            const fallbackCat =
+              state.categories.find((c) => c.type === state.magicScanType)?.id || 'shopping-daily';
+            state.magicScanItems.forEach((it) => {
+              if (!state.categories.some((c) => c.id === it.category && c.type === state.magicScanType)) {
+                it.category = fallbackCat;
+              }
+            });
+            renderMagicScanItems();
+          });
         });
         document.getElementById('btn-magic-save-inline-key')?.addEventListener('click', () => {
           state.geminiApiKey = document.getElementById('magic-inline-api-key').value.trim();
