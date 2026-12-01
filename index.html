@@ -595,11 +595,26 @@
 
         <!-- Detektor Latte Factor -->
         <div class="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/70 dark:border-slate-800 space-y-2.5">
-          <div>
-            <h4 class="text-sm font-bold text-slate-900 dark:text-white">Detektor Latte Factor</h4>
-            <p class="text-[11px] text-slate-400">Akumulasi pengeluaran kecil berulang (≤ Rp 75.000/transaksi)</p>
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <h4 class="text-sm font-bold text-slate-900 dark:text-white">Pengeluaran Kecil Tapi Sering</h4>
+              <p class="text-[11px] text-slate-400">Akumulasi pengeluaran kecil (≤ Rp 75.000/transaksi)</p>
+            </div>
+            <button id="btn-leak-latte-detail" type="button" class="hidden px-2.5 py-1 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-800 dark:bg-amber-950 dark:text-amber-300 text-[11px] font-bold shrink-0 active:scale-95 transition">
+              Detail
+            </button>
           </div>
           <div id="leak-latte-list"></div>
+          <div id="leak-latte-detail-drawer" class="hidden pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5 max-h-64 overflow-y-auto"></div>
+        </div>
+
+        <!-- Analisa Pengeluaran Berulang (Judul Transaksi Sama) -->
+        <div class="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/70 dark:border-slate-800 space-y-2.5">
+          <div>
+            <h4 class="text-sm font-bold text-slate-900 dark:text-white">Pengeluaran Berulang (Judul Sama)</h4>
+            <p class="text-[11px] text-slate-400">Transaksi dengan judul serupa yang dilakukan berkali-kali</p>
+          </div>
+          <div id="leak-recurring-list" class="space-y-2"></div>
         </div>
 
         <!-- Perbandingan Kategori vs Periode Lalu -->
@@ -3816,6 +3831,29 @@
         const latteItems = expTxs.filter((tx) => (Number(tx.amount) || 0) <= 75000);
         const latteSum = latteItems.reduce((s, t) => s + (Number(t.amount) || 0), 0);
 
+        // Kelompokkan pengeluaran berulang berdasarkan judul yang sama (case-insensitive)
+        const recurringMap = {};
+        expTxs.forEach((tx) => {
+          const rawTitle = (tx.title || '').trim();
+          if (!rawTitle) return;
+          const normKey = rawTitle.toLowerCase().replace(/\s+/g, ' ');
+          if (!recurringMap[normKey]) {
+            recurringMap[normKey] = {
+              displayTitle: rawTitle,
+              count: 0,
+              total: 0,
+              items: []
+            };
+          }
+          recurringMap[normKey].count += 1;
+          recurringMap[normKey].total += Number(tx.amount) || 0;
+          recurringMap[normKey].items.push(tx);
+        });
+
+        const recurringGroups = Object.values(recurringMap)
+          .filter((g) => g.count >= 2)
+          .sort((a, b) => b.total - a.total || b.count - a.count);
+
         const allCats = new Set([...Object.keys(curCatMap), ...Object.keys(prevCatMap)]);
         const categoryRows = Array.from(allCats)
           .map((cid) => {
@@ -3846,6 +3884,7 @@
           savingsPct,
           latteItems,
           latteSum,
+          recurringGroups,
           categoryRows,
           weekdayTotal,
           weekendTotal,
@@ -3879,6 +3918,12 @@
 
         rows.push(['2. LATTE FACTOR (PENGELUARAN <= Rp 75.000)', 'Jumlah Transaksi', 'Total Nominal']);
         rows.push(['Total Pengeluaran Kecil Berulang', data.latteItems.length, data.latteSum]);
+        rows.push([]);
+
+        rows.push(['2B. PENGELUARAN BERULANG (JUDUL SAMA)', 'Frekuensi', 'Rata-Rata', 'Total Akumulasi']);
+        data.recurringGroups.forEach((g) => {
+          rows.push([g.displayTitle, `${g.count}x`, Math.round(g.total / g.count), g.total]);
+        });
         rows.push([]);
 
         rows.push(['3. PERBANDINGAN KATEGORI', 'Periode Ini', 'Periode Lalu', 'Selisih', 'Perubahan (%)']);
@@ -4047,6 +4092,23 @@
       }
 
       function renderLeakAnalysisTab() {
+        const data = computeLeakAnalysisData();
+        const {
+          bounds,
+          totalExp,
+          totalInc,
+          diffPct,
+          dailyAvg,
+          projectedTotal,
+          savingsPct,
+          expTxs,
+          weekdayTotal,
+          weekendTotal,
+          wdAvg,
+          weAvg
+        } = data;
+
+        // Sinkronisasi tombol preset periode
         document.querySelectorAll('.leak-preset-btn').forEach((btn) => {
           const active = btn.dataset.leakPreset === state.leakPeriodPreset;
           btn.className = active
@@ -4054,106 +4116,76 @@
             : 'leak-preset-btn py-1.5 px-2 rounded-xl text-xs font-bold transition text-slate-500 dark:text-slate-400';
         });
 
-        const customRangeBox = document.getElementById('leak-custom-range-box');
-        if (customRangeBox) {
-          customRangeBox.classList.toggle('hidden', state.leakPeriodPreset !== 'custom');
-          customRangeBox.classList.toggle('grid', state.leakPeriodPreset === 'custom');
+        const customBox = document.getElementById('leak-custom-range-box');
+        if (customBox) {
+          const isCustom = state.leakPeriodPreset === 'custom';
+          customBox.classList.toggle('hidden', !isCustom);
+          customBox.classList.toggle('grid', isCustom);
         }
 
-        const bounds = getLeakPeriodBounds();
         const subEl = document.getElementById('leak-period-subtitle');
         if (subEl) subEl.textContent = bounds.label;
 
-        let totalExp = 0;
-        let totalInc = 0;
-        let prevTotalExp = 0;
-        const expTxs = [];
-        const curCatMap = {};
-        const prevCatMap = {};
-        const merchantMap = {};
+        const savBadge = document.getElementById('leak-savings-badge');
+        if (savBadge) {
+          savBadge.textContent = totalInc > 0 ? `Tabungan ${savingsPct}%` : 'Tabungan 0%';
+        }
 
-        let weekdayTotal = 0;
-        let weekendTotal = 0;
-        const weekdayDates = new Set();
-        const weekendDates = new Set();
-
-        state.transactions.forEach((tx) => {
-          const dStr = toLocalDateString(new Date(tx.date));
-          const amt = Number(tx.amount) || 0;
-
-          if (dStr >= bounds.startStr && dStr <= bounds.endStr) {
-            if (tx.type === 'expense') {
-              totalExp += amt;
-              expTxs.push(tx);
-              curCatMap[tx.category] = (curCatMap[tx.category] || 0) + amt;
-
-              const partyName = (tx.party || '').trim();
-              if (partyName) {
-                merchantMap[partyName] = (merchantMap[partyName] || 0) + amt;
-              }
-
-              const dayOfWeek = new Date(tx.date).getDay();
-              if (dayOfWeek === 0 || dayOfWeek === 6) {
-                weekendTotal += amt;
-                weekendDates.add(dStr);
-              } else {
-                weekdayTotal += amt;
-                weekdayDates.add(dStr);
-              }
-            } else if (tx.type === 'income') {
-              totalInc += amt;
-            }
-          } else if (dStr >= bounds.prevStartStr && dStr <= bounds.prevEndStr) {
-            if (tx.type === 'expense') {
-              prevTotalExp += amt;
-              prevCatMap[tx.category] = (prevCatMap[tx.category] || 0) + amt;
-            }
-          }
-        });
-
-        const nowStr = toLocalDateString(new Date());
-        const effectiveEnd = bounds.endStr > nowStr && bounds.startStr <= nowStr ? nowStr : bounds.endStr;
-        const [sy, sm, sd] = bounds.startStr.split('-').map(Number);
-        const [ey, em, ed] = effectiveEnd.split('-').map(Number);
-        const activeDays = Math.max(
-          1,
-          Math.round((new Date(ey, em - 1, ed) - new Date(sy, sm - 1, sd)) / (1000 * 60 * 60 * 24)) + 1
-        );
-
-        const dailyAvg = Math.round(totalExp / activeDays);
-        const savingsPct = totalInc > 0 ? Math.max(0, Math.round(((totalInc - totalExp) / totalInc) * 100)) : 0;
-
-        const leakTotEl = document.getElementById('leak-total-expense');
-        const leakDailyEl = document.getElementById('leak-daily-avg');
-        const leakSavEl = document.getElementById('leak-savings-badge');
-        const leakProjEl = document.getElementById('leak-projection-note');
-
-        if (leakTotEl) leakTotEl.textContent = formatRupiah(totalExp);
-        if (leakDailyEl) leakDailyEl.textContent = formatRupiah(dailyAvg);
-        if (leakSavEl) leakSavEl.textContent = `Tabungan ${savingsPct}%`;
-        if (leakProjEl) leakProjEl.textContent = `Proyeksi ${bounds.daysCount} hari: ${formatRupiah(dailyAvg * bounds.daysCount)}`;
+        const totExpEl = document.getElementById('leak-total-expense');
+        if (totExpEl) totExpEl.textContent = formatRupiah(totalExp);
 
         const deltaEl = document.getElementById('leak-period-delta');
         if (deltaEl) {
-          if (prevTotalExp > 0) {
-            const diffPct = Math.round(((totalExp - prevTotalExp) / prevTotalExp) * 100);
+          if (diffPct === null) {
+            deltaEl.textContent = 'vs periode lalu: -';
+            deltaEl.className = 'text-[11px] font-semibold text-slate-400 mt-1';
+          } else {
             deltaEl.textContent = `vs periode lalu: ${diffPct >= 0 ? '+' : ''}${diffPct}%`;
             deltaEl.className =
               diffPct > 0
-                ? 'text-[11px] font-bold text-rose-500 mt-1'
-                : 'text-[11px] font-bold text-emerald-500 mt-1';
-          } else {
-            deltaEl.textContent = 'vs periode lalu: belum ada pembanding';
-            deltaEl.className = 'text-[11px] font-semibold text-slate-400 mt-1';
+                ? 'text-[11px] font-semibold text-rose-500 mt-1'
+                : 'text-[11px] font-semibold text-emerald-500 mt-1';
           }
         }
 
-        // Latte Factor Detector
-        const latteItems = expTxs.filter((tx) => (Number(tx.amount) || 0) <= 75000);
+        const dailyEl = document.getElementById('leak-daily-avg');
+        if (dailyEl) dailyEl.textContent = formatRupiah(dailyAvg);
+
+        const projEl = document.getElementById('leak-projection-note');
+        if (projEl) projEl.textContent = `Proyeksi: ${formatRupiah(projectedTotal)}`;
+
+        const curCatMap = {};
+        const prevCatMap = {};
+        const merchantMap = {};
+        state.transactions.forEach((tx) => {
+          if (tx.type !== 'expense') return;
+          const dStr = toLocalDateString(new Date(tx.date));
+          const amt = Number(tx.amount) || 0;
+          if (dStr >= bounds.startStr && dStr <= bounds.endStr) {
+            curCatMap[tx.category] = (curCatMap[tx.category] || 0) + amt;
+            const pName = (tx.party || '').trim();
+            if (pName) merchantMap[pName] = (merchantMap[pName] || 0) + amt;
+          } else if (dStr >= bounds.prevStartStr && dStr <= bounds.prevEndStr) {
+            prevCatMap[tx.category] = (prevCatMap[tx.category] || 0) + amt;
+          }
+        });
+
+        // Latte Factor Detector + Tombol Detail
+        const latteItems = expTxs
+          .filter((tx) => (Number(tx.amount) || 0) <= 75000)
+          .sort((a, b) => new Date(b.date) - new Date(a.date));
         const latteListEl = document.getElementById('leak-latte-list');
+        const latteDetailBtn = document.getElementById('btn-leak-latte-detail');
+        const latteDrawerEl = document.getElementById('leak-latte-detail-drawer');
+
         if (latteListEl) {
           if (latteItems.length === 0) {
             latteListEl.innerHTML = '<p class="text-xs text-slate-400">Tidak ada pengeluaran kecil berulang yang terdeteksi.</p>';
+            if (latteDetailBtn) latteDetailBtn.classList.add('hidden');
+            if (latteDrawerEl) {
+              latteDrawerEl.classList.add('hidden');
+              latteDrawerEl.innerHTML = '';
+            }
           } else {
             const latteSum = latteItems.reduce((s, t) => s + (Number(t.amount) || 0), 0);
             latteListEl.innerHTML = `
@@ -4162,6 +4194,98 @@
                 <span class="font-extrabold text-amber-700 dark:text-amber-300">${formatRupiah(latteSum)}</span>
               </div>
             `;
+            if (latteDetailBtn) {
+              latteDetailBtn.classList.remove('hidden');
+              const isDrawerOpen = latteDrawerEl && !latteDrawerEl.classList.contains('hidden');
+              latteDetailBtn.textContent = isDrawerOpen ? 'Tutup Detail' : `Detail (${latteItems.length})`;
+            }
+            if (latteDrawerEl) {
+              latteDrawerEl.innerHTML = latteItems
+                .map((tx) => {
+                  const catMeta = getCategoryMeta(tx.category);
+                  return `
+                    <div data-edit-tx="${tx.id}" class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800/80 flex items-center justify-between gap-2 text-xs cursor-pointer transition">
+                      <div class="min-w-0">
+                        <p class="font-bold text-slate-800 dark:text-slate-100 truncate">${escapeHtml(tx.title || catMeta.name)}</p>
+                        <p class="text-[10px] text-slate-400 truncate">${formatDateGroupLabel(toLocalDateString(new Date(tx.date)))} • ${escapeHtml(catMeta.name)}</p>
+                      </div>
+                      <span class="font-extrabold text-amber-700 dark:text-amber-300 shrink-0">${formatRupiah(tx.amount)}</span>
+                    </div>
+                  `;
+                })
+                .join('');
+            }
+          }
+        }
+
+        // Analisa Pengeluaran Berulang dengan Judul Transaksi Sama
+        const recurringListEl = document.getElementById('leak-recurring-list');
+        if (recurringListEl) {
+          const recurringMap = {};
+          expTxs.forEach((tx) => {
+            const rawTitle = (tx.title || '').trim();
+            if (!rawTitle) return;
+            const normKey = rawTitle.toLowerCase().replace(/\s+/g, ' ');
+            if (!recurringMap[normKey]) {
+              recurringMap[normKey] = {
+                key: normKey,
+                displayTitle: rawTitle,
+                count: 0,
+                total: 0,
+                items: []
+              };
+            }
+            recurringMap[normKey].count += 1;
+            recurringMap[normKey].total += Number(tx.amount) || 0;
+            recurringMap[normKey].items.push(tx);
+          });
+
+          const recurringGroups = Object.values(recurringMap)
+            .filter((g) => g.count >= 2)
+            .sort((a, b) => b.total - a.total || b.count - a.count);
+
+          if (recurringGroups.length === 0) {
+            recurringListEl.innerHTML =
+              '<p class="text-xs text-slate-400">Belum ada pengeluaran dengan judul transaksi yang sama berulang pada periode ini.</p>';
+          } else {
+            recurringListEl.innerHTML = recurringGroups
+              .map((g, idx) => {
+                const avg = Math.round(g.total / g.count);
+                const sortedItems = [...g.items].sort((a, b) => new Date(b.date) - new Date(a.date));
+                return `
+                  <div class="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                      <div class="min-w-0">
+                        <div class="flex items-center gap-1.5">
+                          <span class="px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300 shrink-0">${g.count}x</span>
+                          <p class="text-xs font-bold text-slate-900 dark:text-white truncate">${escapeHtml(g.displayTitle)}</p>
+                        </div>
+                        <p class="text-[10px] text-slate-400 mt-0.5">Rata-rata ${formatRupiah(avg)} / transaksi</p>
+                      </div>
+                      <div class="flex items-center gap-2 shrink-0">
+                        <span class="text-xs font-extrabold text-rose-600 dark:text-rose-400">${formatRupiah(g.total)}</span>
+                        <button type="button" data-toggle-recurring-detail="${idx}" class="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 transition">
+                          Detail
+                        </button>
+                      </div>
+                    </div>
+
+                    <div id="recurring-detail-box-${idx}" class="hidden pt-2 border-t border-slate-200/70 dark:border-slate-800 space-y-1">
+                      ${sortedItems
+                        .map(
+                          (tx) => `
+                        <div data-edit-tx="${tx.id}" class="py-1.5 px-2 rounded-lg hover:bg-white dark:hover:bg-slate-900 flex items-center justify-between gap-2 text-[11px] cursor-pointer transition">
+                          <span class="text-slate-500 dark:text-slate-400">${formatDateGroupLabel(toLocalDateString(new Date(tx.date)))} • ${formatTimeOnly(tx.date)}</span>
+                          <span class="font-bold text-slate-800 dark:text-slate-100">${formatRupiah(tx.amount)}</span>
+                        </div>
+                      `
+                        )
+                        .join('')}
+                    </div>
+                  </div>
+                `;
+              })
+              .join('');
           }
         }
 
@@ -4208,8 +4332,6 @@
         }
 
         // Pola Hari Kerja vs Akhir Pekan
-        const wdAvg = weekdayDates.size > 0 ? Math.round(weekdayTotal / weekdayDates.size) : 0;
-        const weAvg = weekendDates.size > 0 ? Math.round(weekendTotal / weekendDates.size) : 0;
         const wdAvgEl = document.getElementById('leak-weekday-avg');
         const wdTotEl = document.getElementById('leak-weekday-total');
         const weAvgEl = document.getElementById('leak-weekend-avg');
@@ -4853,6 +4975,17 @@
           renderLeakAnalysisTab();
         });
 
+        // Tombol Detail pada Pengeluaran Kecil Tapi Sering (Latte Factor)
+        document.getElementById('btn-leak-latte-detail')?.addEventListener('click', () => {
+          const drawer = document.getElementById('leak-latte-detail-drawer');
+          const btn = document.getElementById('btn-leak-latte-detail');
+          if (!drawer || !btn) return;
+          const willOpen = drawer.classList.contains('hidden');
+          drawer.classList.toggle('hidden', !willOpen);
+          const count = drawer.children.length;
+          btn.textContent = willOpen ? 'Tutup Detail' : `Detail (${count})`;
+        });
+
         // Tombol Unduh Laporan Analisa (PDF & CSV)
         document.getElementById('btn-leak-export-menu')?.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -4922,6 +5055,18 @@
           if (editTxEl && !e.target.closest('[data-quick-view-receipt]')) {
             const tx = state.transactions.find((t) => t.id === editTxEl.dataset.editTx);
             if (tx) openTransactionModal(tx);
+            return;
+          }
+
+          const toggleRecBtn = e.target.closest('[data-toggle-recurring-detail]');
+          if (toggleRecBtn) {
+            const idx = toggleRecBtn.dataset.toggleRecurringDetail;
+            const detailBox = document.getElementById(`recurring-detail-box-${idx}`);
+            if (detailBox) {
+              const willOpen = detailBox.classList.contains('hidden');
+              detailBox.classList.toggle('hidden', !willOpen);
+              toggleRecBtn.textContent = willOpen ? 'Tutup' : 'Detail';
+            }
             return;
           }
 
